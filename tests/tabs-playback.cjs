@@ -1,0 +1,234 @@
+const { app, BrowserWindow } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+app.whenReady().then(async () => {
+  let server, window;
+  const timeout = setTimeout(() => app.exit(1), 60000);
+  try {
+    const { createServer } = await import('vite');
+    server = await createServer({ server: { host: '127.0.0.1', port: 0 } }); await server.listen();
+    window = new BrowserWindow({ show: false, width: 1500, height: 1050, webPreferences: {
+      preload: path.join(__dirname, 'viewport-preload.cjs'), backgroundThrottling: false, offscreen: true } });
+    window.webContents.on('console-message', (_event, level, message) => { if (level >= 3) console.error(message); });
+    await window.loadURL(server.resolvedUrls.local[0]);
+    const result = await window.webContents.executeJavaScript(`(async () => {
+      const assert=(ok,message)=>{if(!ok)throw new Error(message);};
+      const wait=async fn=>{for(let i=0;i<500;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw new Error('Timeout: '+fn);};
+      const settle=async()=>{for(let i=0;i<4;i++)await new Promise(r=>requestAnimationFrame(r));};
+      const htmlSources=new Set(), pcmSources=new Set();
+      HTMLMediaElement.prototype.play=function(){htmlSources.add(this);return Promise.resolve();};
+      HTMLMediaElement.prototype.pause=function(){htmlSources.delete(this);};
+      const NativeContext=window.AudioContext;
+      window.AudioContext=class extends NativeContext {
+        createBufferSource(){const node=super.createBufferSource(),start=node.start.bind(node),stop=node.stop.bind(node);
+          node.start=(...args)=>{pcmSources.add(node);return start(...args);};
+          node.stop=(...args)=>{pcmSources.delete(node);return stop(...args);};return node;}
+      };
+      const {useEditorStore:store}=await import('/src/store/editorStore.ts');
+      const {createEmptyProject,createMidiTrack}=await import('/src/lib/midi.ts');
+      const rate=24000,seconds=8,count=rate*seconds,bytes=new ArrayBuffer(44+count*2),dv=new DataView(bytes);
+      const word=(at,s)=>{for(let i=0;i<s.length;i++)dv.setUint8(at+i,s.charCodeAt(i));};
+      word(0,'RIFF');dv.setUint32(4,bytes.byteLength-8,true);word(8,'WAVE');word(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);dv.setUint32(24,rate,true);dv.setUint32(28,rate*2,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);word(36,'data');dv.setUint32(40,count*2,true);
+      for(let i=0;i<count;i++)dv.setInt16(44+i*2,8000*Math.sin(i*2*Math.PI*110/rate),true);
+      const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+      const audio={id:'sync',sourceUrl:url,filePath:'',name:'Shared transport.wav',offsetTicks:960,durationSeconds:seconds,volume:.8,mute:false,solo:false};
+      const track={...createMidiTrack('Midi tab',0),mute:true};
+      store.getState().setProject({...createEmptyProject(),audioReferences:[audio],tracks:[track],selectedTrackId:track.id});
+      await wait(()=>document.querySelector('.band-waveform'));await settle();
+      const midi=document.querySelector('#midi-content-tab'),audioTab=document.querySelector('#audio-anazyler-tab');
+      const panel=()=>document.querySelector('.audio-detail');
+      const main=()=>document.querySelector('.transport button');
+      const preview=()=>document.querySelector('.audio-info-toolbar button');
+      assert(midi.textContent==='Midi Content'&&audioTab.textContent==='Audio Anazyler','Requested tab names');
+      document.querySelector('.audio-card .track-name').click();await settle();
+      assert(midi.getAttribute('aria-selected')==='true','Single click selects audio without changing tab');
+      document.querySelector('.audio-card .track-name').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await settle();
+      assert(audioTab.getAttribute('aria-selected')==='true','Double click audio header opens audio tab');
+      const timeline=document.querySelector('.audio-preview-timeline'),rect=timeline.getBoundingClientRect();
+      for(let i=0;i<5;i++)timeline.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,altKey:true,bubbles:true,cancelable:true,clientX:rect.left}));
+      await settle();const zoom=panel().dataset.zoom,canvas=document.querySelector('.band-waveform');
+      document.querySelector('.track-card .track-name').click();await settle();
+      assert(audioTab.getAttribute('aria-selected')==='true','Single MIDI click leaves active tab unchanged');
+      document.querySelector('.track-card .track-name').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await settle();
+      assert(midi.getAttribute('aria-selected')==='true','Double click MIDI header opens Midi Content');
+      audioTab.click();await settle();
+      assert(document.querySelector('.band-waveform')===canvas&&panel().dataset.zoom===zoom,'Audio tab retains waveform and zoom');
+      store.getState().setPlayheadTicks(960+960);await settle();
+      assert(Math.abs(Number(panel().dataset.position)-1)<.002,'Project cursor maps to local audio time including offset');
+      main().click();await wait(()=>htmlSources.size===1);await new Promise(r=>setTimeout(r,160));
+      assert(pcmSources.size===0,'Project playback does not start a second preview voice');
+      const first=Number(panel().dataset.position);await new Promise(r=>setTimeout(r,120));
+      assert(Number(panel().dataset.position)>first,'Main playback advances audio preview cursor');
+      const expected=(store.getState().project.playheadTicks-960)/480*.5;
+      assert(Math.abs(Number(panel().dataset.position)-expected)<.06,'Main and local timelines stay synchronized');
+      assert(preview().getAttribute('aria-label')==='Pause preview','Preview reflects shared playing state');
+      preview().click();await wait(()=>htmlSources.size===0&&main().getAttribute('aria-label')==='Play');
+      preview().click();await wait(()=>pcmSources.size===1&&store.getState().previewPlaying);
+      assert(htmlSources.size===0,'Preview playback owns the only voice');
+      const tick=store.getState().project.playheadTicks;await new Promise(r=>setTimeout(r,150));
+      assert(store.getState().project.playheadTicks>tick,'Preview advances Track cursor');
+      assert(main().getAttribute('aria-label')==='Pause','Main transport reflects preview playback');
+      midi.click();await settle();
+      assert(pcmSources.size===1&&store.getState().previewPlaying,'Tab switch keeps a running preview alive');
+      const hiddenTick=store.getState().project.playheadTicks;await new Promise(r=>setTimeout(r,130));
+      assert(store.getState().project.playheadTicks>hiddenTick,'Hidden audio tab continues driving the shared timeline');
+      main().click();await wait(()=>pcmSources.size===0&&!store.getState().previewPlaying);
+      main().click();await wait(()=>htmlSources.size===1);audioTab.click();await settle();
+      assert(pcmSources.size===0,'Switching tabs during project playback never starts preview sources');
+      preview().click();await wait(()=>htmlSources.size===0);
+      const upper=document.querySelector('.timeline-scroll');
+      const wave=document.querySelector('.band-waveform');
+      const {ticksToPixels, ticksToSeconds}=await import('/src/lib/music.ts');
+      function aligned(){
+        const p=store.getState().project,pps=72*p.zoom*p.tempoBpm/60;
+        const inset=parseFloat(upper.style.getPropertyValue('--viewport-inset'))||0;
+        const expected=(upper.scrollLeft-inset)/pps;
+        const actual=Number(wave.dataset.from)*seconds+ticksToSeconds(audio.offsetTicks,p.tempoBpm,p.ppq);
+        assert(Math.abs(expected-actual)*pps<1.1,'Same audio sample at both viewport left edges');
+        const a=document.querySelector('.audio-preview-playhead').getBoundingClientRect().left;
+        const b=document.querySelector('.timeline-content > .playhead').getBoundingClientRect().left;
+        assert(Math.abs(a-b)<1.5,'Playhead x alignment: '+a+' / '+b);
+      }
+      aligned();
+      const wheel=(target,dy,ctrl=false)=>target.dispatchEvent(new WheelEvent('wheel',{deltaY:dy,altKey:ctrl,bubbles:true,cancelable:true,clientX:target.getBoundingClientRect().left+100}));
+      const beforeZoom=store.getState().project.zoom;
+      wheel(timeline,-100,true);await settle();assert(store.getState().project.zoom>beforeZoom,'Analyzer zoom updates project');aligned();
+      const altZoom=store.getState().project.zoom;
+      timeline.dispatchEvent(new KeyboardEvent('keydown',{key:'Alt',altKey:true,bubbles:true,cancelable:true}));
+      wheel(timeline,-100);await settle();assert(store.getState().project.zoom>altZoom,'Held Alt zooms Analyzer when wheel omits modifiers');aligned();
+      wheel(timeline,100);await settle();assert(store.getState().project.zoom<altZoom*1.08,'Held Alt zooms Analyzer out');aligned();
+      timeline.dispatchEvent(new KeyboardEvent('keyup',{key:'Alt',bubbles:true}));
+      const releasedZoom=store.getState().project.zoom;
+      wheel(timeline,170);await settle();assert(upper.scrollLeft>0,'Analyzer pans upper Track');aligned();
+      assert(store.getState().project.zoom===releasedZoom,'Released Alt restores Analyzer pan');
+      wheel(upper,130);await settle();aligned();
+      store.getState().applyAudioAnalysis(audio.id,{version:1,bpm:120,beatOffsetSeconds:.13,downbeatSeconds:.13,confidence:1,downbeatConfidence:1,variableTempo:false,beatsPerBar:4,beatUnit:4});
+      await settle();aligned();
+      const grids=[...document.querySelectorAll('.audio-time-ruler .bar-marker.analyzed-beat')];
+      assert(grids.length>0,'Shared project ruler renders beats');
+      for(const marker of grids){
+        const peer=[...document.querySelectorAll('.timeline-scroll .bar-marker.analyzed-beat')].find(m=>m.dataset.seconds===marker.dataset.seconds);
+        assert(peer&&Math.abs(peer.getBoundingClientRect().left-marker.getBoundingClientRect().left)<1.5,'Beat lines align');
+      }
+      assert(document.querySelector('#audio-inspector .audio-grid-controls'),'Grid settings live in Inspector');
+      const toolbar=document.querySelector('.audio-info-toolbar');
+      assert(toolbar.clientHeight<52,'Analyzer toolbar is a single compact row');
+      const follow=document.querySelector('.follow-toggle input');follow.click();
+      store.getState().setPlayheadTicks(4000);await settle();aligned();
+      wheel(timeline,100);await settle();assert(!follow.checked,'Analyzer manual pan disables Follow');aligned();
+      const max=document.querySelector('.audio-horizontal-scroll');
+      max.scrollLeft=120;await settle();aligned();
+      midi.click();await settle();
+      store.getState().setProject({...store.getState().project,tracks:[{...track,notes:[{id:'velocity-check',pitch:60,startTicks:0,durationTicks:480,velocity:.25}]}]});
+      await settle();
+      midi.click();await settle();
+      const vscroll=document.querySelector('.velocity-scroll'),vgrid=document.querySelector('.velocity-grid');
+      assert(vgrid&&Math.abs(vgrid.clientHeight-vscroll.clientHeight)<2,'Velocity grid fills available pane');
+      const column=document.querySelector('.velocity-column');
+      assert(column&&Math.abs(column.getBoundingClientRect().height-(vgrid.clientHeight-12)*.25)<2,'Velocity stem uses full pane height');
+      audioTab.click();await settle();aligned();
+      const cards=[...document.querySelectorAll('.track-card,.audio-card')];
+      assert(cards.every(c=>!c.draggable),'Track cards cannot start a reorder');
+      for(const card of cards){
+        for(const target of [card,card.querySelector('.track-name'),card.querySelector('input')]){
+          const transfer=new DataTransfer();
+          const event=new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer});
+          target.dispatchEvent(event);assert(event.defaultPrevented&&!transfer.getData('text/plain'),'Drag outside ellipsis is blocked');
+        }
+        const handle=card.querySelector('.layer-reorder-handle');assert(handle.draggable,'Ellipsis is the only drag handle');
+        const transfer=new DataTransfer();handle.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+        assert(transfer.getData('text/plain'),'Ellipsis supplies layer key');
+        handle.dispatchEvent(new DragEvent('dragend',{bubbles:true}));
+      }
+      const transfer=new DataTransfer();cards[0].querySelector('.layer-reorder-handle').dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+      document.querySelector('.layer-drop-zone.tail').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));await settle();
+      assert(store.getState().project.layerOrder.at(-1)==='midi:'+track.id,'Handle drag reorders the actual layer');
+      midi.click();await settle();
+      const press=(target,key,code='',repeat=false)=>target.dispatchEvent(new KeyboardEvent('keydown',{key,code,repeat,bubbles:true,cancelable:true}));
+      const hover=element=>element.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+      const workspace=document.querySelector('.workspace'),editor=document.querySelector('.editor-pane'),app=document.querySelector('.app-shell');
+      const originalHeight=workspace.getBoundingClientRect().height;
+      const layerOrder=JSON.stringify(store.getState().project.layerOrder);
+      const body=document.querySelector('.roll-body'),line=document.querySelector('.roll-playhead-overlay .roll-playhead');
+      assert(Math.abs(body.getBoundingClientRect().height-line.getBoundingClientRect().height)<1,'Playhead spans empty MIDI area');
+      assert(getComputedStyle(line).cursor==='ew-resize','Playhead shows horizontal drag affordance');
+      assert([...document.querySelectorAll('.layer-reorder-handle')].every(h=>h.querySelector('svg')&&h.getBoundingClientRect().width>=18),'Dotted grips remain visible');
+      const velocityVisible=()=>!!document.querySelector('.velocity-lane');
+      assert(velocityVisible(),'Velocity starts visible');
+      press(document.body,'v');await settle();assert(!velocityVisible(),'V collapses Velocity');
+      press(document.body,'v','',true);await settle();assert(!velocityVisible(),'Held V does not toggle repeatedly');
+      press(document.body,'v');await settle();assert(velocityVisible(),'V restores Velocity');
+      const number=document.querySelector('.volume-number');press(number,'v');await settle();assert(velocityVisible(),'Typing V does not toggle Velocity');
+      document.querySelector('[aria-label="Expand editor area"]').click();await settle();
+      assert(app.dataset.expandedArea==='editor','Button expands editor');
+      assert(!document.querySelector('.track-card')&&document.querySelectorAll('.audio-card').length===1,'Expanded editor leaves only A1');
+      assert(!document.querySelector('.timeline-row.midi-row')&&document.querySelectorAll('.timeline-row.audio-row').length===1,'Timeline matches A1-only header');
+      assert(editor.getBoundingClientRect().height>500,'Editor gets available vertical space');
+      assert(store.getState().project.tracks.length===1&&JSON.stringify(store.getState().project.layerOrder)===layerOrder,'Expansion does not alter project tracks/order');
+      const heightSettings={trackHeightZoom:store.getState().project.trackHeightZoom,layerHeightZooms:store.getState().project.layerHeightZooms};
+      store.setState(state=>({project:{...state.project,trackHeightZoom:3.2,layerHeightZooms:{['audio:'+audio.id]:1,['midi:'+track.id]:.8}}}));await settle();
+      const row=document.querySelector('.timeline-row.audio-row'),card=document.querySelector('.audio-card');
+      const rowHeight=()=>row.getBoundingClientRect().height;
+      const ctrlWheel=(target,deltaY)=>target.dispatchEvent(new WheelEvent('wheel',{deltaY,ctrlKey:true,bubbles:true,cancelable:true}));
+      const beforeHeight=rowHeight(),beforeWorkspace=workspace.getBoundingClientRect().height,expandedZoom=store.getState().project.zoom;
+      ctrlWheel(row.querySelector('.waveform-canvas-wrap'),-100);await settle();
+      assert(rowHeight()>beforeHeight,'Expanded A1 waveform Ctrl wheel grows height even at global zoom limit');
+      assert(workspace.getBoundingClientRect().height>beforeWorkspace,'Expanded upper area follows A1 height');
+      assert(Math.abs(card.getBoundingClientRect().height-rowHeight())<1,'A1 header and waveform heights stay aligned');
+      ctrlWheel(card,100);await settle();assert(Math.abs(rowHeight()-beforeHeight)<1,'Header Ctrl wheel shrinks the same A1 height');
+      ctrlWheel(row,-100);ctrlWheel(row,-100);await settle();
+      assert(Math.abs(store.getState().project.layerHeightZooms['audio:'+audio.id]-1.16)<.001,'Rapid wheel events accumulate without losing increments');
+      assert(store.getState().project.trackHeightZoom===3.2&&store.getState().project.layerHeightZooms['midi:'+track.id]===.8,'Expanded scaling preserves hidden track heights');
+      assert(store.getState().project.zoom===expandedZoom&&app.dataset.expandedArea==='editor','Vertical scaling preserves horizontal zoom and expansion');
+      store.setState(state=>({project:{...state.project,...heightSettings}}));await settle();
+      hover(editor);press(document.body,'~','Backquote');await settle();assert(app.dataset.expandedArea==='none','Tilde restores editor layout');
+      assert(Math.abs(workspace.getBoundingClientRect().height-originalHeight)<1,'Original split height restored');
+      hover(workspace);press(document.body,String.fromCharCode(96),'Backquote');await settle();assert(app.dataset.expandedArea==='tracks'&&editor.getBoundingClientRect().height===42,'Track hover tilde expands Tracks and collapses editor to tabs');
+      press(document.body,'~','Backquote',true);await settle();assert(app.dataset.expandedArea==='tracks','Held tilde does not oscillate layout');
+      hover(editor);press(document.body,'~','Backquote');await settle();assert(app.dataset.expandedArea==='editor','Tilde switches expansion to hovered region');
+      hover(editor);press(document.querySelector('.mini-volume'),'~','Backquote');await settle();assert(app.dataset.expandedArea==='editor','Typing tilde does not change layout');
+      press(document.body,'~','Backquote');await settle();assert(app.dataset.expandedArea==='none','Second toggle restores normal split');
+      return ['tab names and single/double header click routing','retained audio waveform/zoom across tabs','offset-aware shared cursor and pause controls in both directions','one audio owner, including playback while audio tab is hidden','shared zoom/pan, offset waveform, project grid and playhead alignment, Follow, compact toolbar and Inspector','Velocity pane height and proportional stems','visible dotted grips, continuous playhead, V shortcut, tilde hover expansion and original split restore'];
+    })()`);
+    await window.webContents.executeJavaScript("document.querySelector('[aria-label=\"Expand editor area\"]').click()");
+    await new Promise(r=>setTimeout(r,100));
+    fs.writeFileSync(path.join(__dirname,'expanded-editor-preview.png'),(await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript("document.querySelector('[aria-label=\"Restore editor area\"]').click()");
+    await new Promise(r=>setTimeout(r,60));
+    const setup=async(tab,selector)=>window.webContents.executeJavaScript(`(async()=>{
+      const {useEditorStore:store}=await import('/src/store/editorStore.ts');
+      store.getState().setZoom(2);store.getState().setPlayheadTicks(1200);
+      document.querySelector('#${tab}').click();
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const element=document.querySelector('${selector}'),r=element.getBoundingClientRect();
+      if(element.classList.contains('roll-grid')||element.classList.contains('velocity-grid')){
+        const scroller=element.closest('.roll-scroll,.velocity-scroll'),view=scroller.getBoundingClientRect();
+        return {x:Math.round(view.left+180),y:Math.round(Math.max(r.top,view.top)+Math.min(8,r.height/2))};
+      }
+      return {x:Math.round(r.left+(element.classList.contains('ruler')?180:0)),y:Math.round(r.top+Math.min(8,r.height/2))};
+    })()`);
+    const tick=()=>window.webContents.executeJavaScript(`import('/src/store/editorStore.ts').then(m=>m.useEditorStore.getState().project.playheadTicks)`);
+    for(const [tab,selector] of [['midi-content-tab','.timeline-scroll .ruler'],['midi-content-tab','.timeline-row.audio-row'],['midi-content-tab','.midi-time-ruler .ruler'],['midi-content-tab','.roll-playhead'],['midi-content-tab','.roll-grid'],['midi-content-tab','.velocity-grid'],['midi-content-tab','.velocity-grid .roll-playhead'],['audio-anazyler-tab','.audio-time-ruler .ruler'],['audio-anazyler-tab','.audio-preview-playhead']]){
+      const point=await setup(tab,selector);
+      window.webContents.sendInputEvent({type:'mouseMove',x:point.x,y:point.y});
+      window.webContents.sendInputEvent({type:'mouseDown',button:'left',x:point.x,y:point.y,clickCount:1});
+      await new Promise(r=>setTimeout(r,50));const start=await tick();
+      if(selector.includes('ruler')&&start===0)throw new Error('Ruler must seek immediately on pointer down: '+selector);
+      window.webContents.sendInputEvent({type:'mouseMove',x:point.x+100,y:point.y,modifiers:['leftButtonDown']});
+      await new Promise(r=>setTimeout(r,60));const moved=await tick();
+      if(moved<=start)throw new Error('Native timeline drag did not advance '+selector+': '+start+' -> '+moved);
+      window.webContents.sendInputEvent({type:'mouseUp',button:'left',x:point.x+100,y:point.y,clickCount:1});
+      await new Promise(r=>setTimeout(r,40));const end=await tick();
+      window.webContents.sendInputEvent({type:'mouseMove',x:point.x+150,y:point.y});
+      await new Promise(r=>setTimeout(r,40));if(await tick()!==end)throw new Error('Seek did not stop after release');
+    }
+    result.push('ellipsis-only layer reorder; native ruler and playhead drag in both tabs; release stops seeking');
+    fs.writeFileSync(path.join(__dirname,'tabs-playback-preview.png'),(await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript("document.querySelector('#midi-content-tab').click()");
+    await new Promise(resolve=>setTimeout(resolve,80));
+    fs.writeFileSync(path.join(__dirname,'midi-velocity-preview.png'),(await window.webContents.capturePage()).toPNG());
+    console.log(JSON.stringify({passed:result},null,2));app.exitCode=0;
+  }catch(error){console.error(error);app.exitCode=1;}
+  finally{clearTimeout(timeout);window?.destroy();await server?.close();app.exit(app.exitCode||0);}
+});
+

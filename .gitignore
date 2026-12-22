@@ -1,0 +1,18 @@
+node_modules/
+dist/
+dist-electron/
+*.tsbuildinfo
+*.log
+.vocal-runtime/
+.installer-build/
+MIDI Tool - Windows Installer/
+__pycache__/
+models/*.onnx
+models/*.part
+tests/vocal-output/
+.DS_Store
+
+# Generated documentation and UI captures
+output/
+tmp/
+tests/*-preview.png

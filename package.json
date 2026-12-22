@@ -1,0 +1,61 @@
+{
+  "name": "midi-tool-local",
+  "version": "0.1.0",
+  "description": "Local MIDI editor with MP3 reference tracks.",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "setup:voice": "node scripts/setup-voice.cjs",
+    "test:fast-workflow": "electron tests/fast-workflow.cjs",
+    "setup:vocal": "node scripts/setup-vocal.cjs",
+    "test:vocal": "electron tests/vocal.cjs",
+    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev:renderer": "vite --host 127.0.0.1",
+    "dev:electron": "wait-on http://127.0.0.1:5173 && npm run build:main && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
+    "build:main": "tsc -p tsconfig.node.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "package:windows": "npm run build && node scripts/package-windows.cjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit",
+    "test:viewport": "electron tests/viewport.cjs",
+    "test:audio": "electron tests/audio-info.cjs",
+    "test:waveform": "electron tests/waveform.cjs",
+    "test:analyzer": "electron tests/analyzer.cjs",
+    "test:sections": "electron tests/sections.cjs",
+    "test:section-naming": "electron tests/section-naming.cjs",
+    "test:beat-regression": "electron tests/beat-regression.cjs",
+    "test:metronome": "electron tests/metronome.cjs",
+    "test:tabs": "electron tests/tabs-playback.cjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test:image-analyzer": "electron tests/image-analyzer.cjs"
+  },
+  "keywords": [
+    "midi",
+    "electron",
+    "piano-roll"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@tonejs/midi": "^2.0.28",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tone": "^15.0.4",
+    "wavesurfer.js": "^7.8.8",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "26.18.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  }
+}
